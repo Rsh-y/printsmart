@@ -653,7 +653,7 @@ function render(state: ReturnType<typeof store.getState>): void {
     gridHintEl.textContent = `${selCount} ${selCount === 1 ? 'page' : 'pages'} selected`;
     setAllBwBtn.hidden = true;
   } else {
-    gridHintEl.textContent = 'Click pages to select, or toggle Colour / B&W directly.';
+    gridHintEl.textContent = 'Tap pages to select. Drag to reorder; on phones, hold a page briefly, then drag.';
     setAllBwBtn.hidden = activeCount === 0;
     setAllBwBtn.disabled = colourCount === 0;
   }

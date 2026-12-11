@@ -1009,6 +1009,8 @@ button:disabled {
   position: relative;
   display: flex;
   flex-direction: column;
+  touch-action: pan-y;
+  -webkit-touch-callout: none;
   padding: 2.5px;
   border-radius: var(--rad-control);
   background-color: #787880;

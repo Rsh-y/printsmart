@@ -51,7 +51,7 @@ export class PageGrid {
 
   private suppressNextClick = false;
   private longPressTimer: number | null = null;
-  private longPressTriggeredId: string | null = null;
+  private touchReorderId: number | null = null;
   private reorderDrag: {
     pageId: string; pointerId: number; startX: number; startY: number; moved: boolean;
     placeholder: HTMLElement | null; grabX: number; grabY: number;
@@ -252,20 +252,36 @@ export class PageGrid {
     });
 
     cardEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || this.reorderDrag || (e.target as HTMLElement).closest('button')) return;
+      if (e.pointerType !== 'mouse' || e.button !== 0 || this.reorderDrag || (e.target as HTMLElement).closest('button')) return;
       this.reorderDrag = {
         pageId, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false,
         placeholder: null, grabX: 0, grabY: 0,
       };
     });
 
+    // On touchscreens, scrolling wins unless the user deliberately holds a page.
+    // A hold lifts the page; subsequent touch movement reorders it.
+    cardEl.addEventListener('touchstart', (e) => {
+      if (this.reorderDrag || (e.target as HTMLElement).closest('button')) return;
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+      this.clearLongPress();
+      this.touchReorderId = touch.identifier;
+      this.reorderDrag = {
+        pageId, pointerId: -1, startX: touch.clientX, startY: touch.clientY, moved: false,
+        placeholder: null, grabX: 0, grabY: 0,
+      };
+      this.longPressTimer = window.setTimeout(() => {
+        const drag = this.reorderDrag;
+        if (!drag || drag.pageId !== pageId || drag.pointerId !== -1) return;
+        drag.moved = true;
+        this.beginReorder(drag, drag.startX, drag.startY);
+      }, 360);
+    }, { passive: true });
+
     cardEl.addEventListener('click', (e) => {
       if (this.suppressNextClick) {
         this.suppressNextClick = false;
-        return;
-      }
-      if (this.longPressTriggeredId === pageId) {
-        this.longPressTriggeredId = null;
         return;
       }
       this.callbacks.onToggleSelect(pageId, { shift: e.shiftKey });
@@ -275,34 +291,6 @@ export class PageGrid {
       if ((e.target as HTMLElement).closest('button')) return;
       this.callbacks.onOpenPreview(pageId, cardEl);
     });
-
-    // Touch long-press to enter selection mode
-    cardEl.addEventListener(
-      'pointerdown',
-      (e) => {
-        if (e.pointerType !== 'touch') return;
-        if ((e.target as HTMLElement).closest('button')) return;
-        this.clearLongPress();
-        const startX = e.clientX;
-        const startY = e.clientY;
-        const moveCancel = (ev: PointerEvent) => {
-          if (Math.hypot(ev.clientX - startX, ev.clientY - startY) > 10) {
-            this.clearLongPress();
-            cardEl.removeEventListener('pointermove', moveCancel);
-          }
-        };
-        cardEl.addEventListener('pointermove', moveCancel, { passive: true });
-        this.longPressTimer = window.setTimeout(() => {
-          cardEl.removeEventListener('pointermove', moveCancel);
-          this.longPressTriggeredId = pageId;
-          this.callbacks.onToggleSelect(pageId, { touchLongPress: true });
-        }, 420);
-      },
-      { passive: true }
-    );
-
-    cardEl.addEventListener('pointerup', () => this.clearLongPress(), { passive: true });
-    cardEl.addEventListener('pointercancel', () => this.clearLongPress(), { passive: true });
 
     cardEl.addEventListener('keydown', (e) => {
       this.handleCardKeydown(e, pageId, cardEl);
@@ -398,7 +386,7 @@ export class PageGrid {
 
     window.addEventListener('pointermove', (e) => {
       const reorder = this.reorderDrag;
-      if (reorder && reorder.pointerId === e.pointerId) {
+      if (e.pointerType === 'mouse' && reorder && reorder.pointerId === e.pointerId) {
         if (!reorder.moved && Math.hypot(e.clientX - reorder.startX, e.clientY - reorder.startY) > 6) {
           reorder.moved = true;
           this.clearLongPress();
@@ -425,31 +413,7 @@ export class PageGrid {
 
     const finishPointer = (e: PointerEvent) => {
       const reorder = this.reorderDrag;
-      if (reorder && reorder.pointerId === e.pointerId) {
-        this.reorderDrag = null;
-        this.clearLongPress();
-        const source = this.cardsById.get(reorder.pageId)?.cardEl;
-        if (reorder.moved && source) {
-          if (reorder.placeholder?.parentElement === this.gridEl) {
-            this.gridEl.insertBefore(source, reorder.placeholder);
-            reorder.placeholder.remove();
-          }
-          source.classList.remove('is-reordering');
-          source.style.removeProperty('position');
-          source.style.removeProperty('left');
-          source.style.removeProperty('top');
-          source.style.removeProperty('width');
-          source.style.removeProperty('height');
-          source.style.removeProperty('margin');
-          source.style.removeProperty('transform');
-          const ordered = [...this.gridEl.querySelectorAll<HTMLElement>('.page-card')]
-            .map((card) => card.dataset.pageId)
-            .filter((id): id is string => Boolean(id));
-          this.suppressNextClick = true;
-          window.setTimeout(() => { this.suppressNextClick = false; }, 50);
-          this.callbacks.onReorderPages(ordered);
-        }
-      }
+      if (e.pointerType === 'mouse' && reorder && reorder.pointerId === e.pointerId) this.finishReorder();
 
       const drag = this.marqueeDrag;
       if (!drag) return;
@@ -465,6 +429,77 @@ export class PageGrid {
     };
     window.addEventListener('pointerup', finishPointer);
     window.addEventListener('pointercancel', finishPointer);
+
+    window.addEventListener('touchmove', (e) => {
+      const drag = this.reorderDrag;
+      if (!drag || drag.pointerId !== -1 || this.touchReorderId === null) return;
+      const touch = Array.from(e.changedTouches).find((item) => item.identifier === this.touchReorderId);
+      if (!touch) return;
+      if (!drag.moved) {
+        if (Math.hypot(touch.clientX - drag.startX, touch.clientY - drag.startY) > 10) {
+          this.clearLongPress();
+          this.reorderDrag = null;
+          this.touchReorderId = null;
+        }
+        return;
+      }
+      e.preventDefault();
+      this.updateReorderInsertion(touch.clientX, touch.clientY, drag);
+    }, { passive: false });
+    window.addEventListener('touchend', (e) => {
+      if (this.touchReorderId === null || !Array.from(e.changedTouches).some((item) => item.identifier === this.touchReorderId)) return;
+      if (this.reorderDrag?.pointerId === -1) this.finishReorder();
+      this.clearLongPress();
+      this.touchReorderId = null;
+    }, { passive: true });
+    window.addEventListener('touchcancel', (e) => {
+      if (this.touchReorderId === null || !Array.from(e.changedTouches).some((item) => item.identifier === this.touchReorderId)) return;
+      if (this.reorderDrag?.pointerId === -1) this.cancelReorder();
+      this.clearLongPress();
+      this.touchReorderId = null;
+    }, { passive: true });
+  }
+
+  private finishReorder(): void {
+    const reorder = this.reorderDrag;
+    if (!reorder) return;
+    this.reorderDrag = null;
+    this.clearLongPress();
+    const source = this.cardsById.get(reorder.pageId)?.cardEl;
+    if (reorder.moved && source) {
+      if (reorder.placeholder?.parentElement === this.gridEl) {
+        this.gridEl.insertBefore(source, reorder.placeholder);
+        reorder.placeholder.remove();
+      }
+      source.classList.remove('is-reordering');
+      source.style.removeProperty('position');
+      source.style.removeProperty('left');
+      source.style.removeProperty('top');
+      source.style.removeProperty('width');
+      source.style.removeProperty('height');
+      source.style.removeProperty('margin');
+      source.style.removeProperty('transform');
+      const ordered = [...this.gridEl.querySelectorAll<HTMLElement>('.page-card')]
+        .map((card) => card.dataset.pageId)
+        .filter((id): id is string => Boolean(id));
+      this.suppressNextClick = true;
+      window.setTimeout(() => { this.suppressNextClick = false; }, 50);
+      this.callbacks.onReorderPages(ordered);
+    }
+  }
+
+  private cancelReorder(): void {
+    const reorder = this.reorderDrag;
+    if (!reorder) return;
+    this.reorderDrag = null;
+    this.clearLongPress();
+    reorder.placeholder?.remove();
+    const source = this.cardsById.get(reorder.pageId)?.cardEl;
+    if (!source) return;
+    source.classList.remove('is-reordering');
+    for (const property of ['position', 'left', 'top', 'width', 'height', 'margin', 'transform']) {
+      source.style.removeProperty(property);
+    }
   }
 
   private beginReorder(drag: NonNullable<PageGrid['reorderDrag']>, x: number, y: number): void {
