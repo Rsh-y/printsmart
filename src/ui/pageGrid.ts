@@ -14,6 +14,7 @@ export interface PageGridCallbacks {
   onSetSelectedMode: (mode: 'colour' | 'bw') => void;
   onRemoveSelected: () => void;
   onOpenPreview: (pageId: string, triggerEl?: HTMLElement | null) => void;
+  onReorderPages: (orderedIds: string[]) => void;
 }
 
 interface CardRefs {
@@ -51,6 +52,10 @@ export class PageGrid {
   private suppressNextClick = false;
   private longPressTimer: number | null = null;
   private longPressTriggeredId: string | null = null;
+  private reorderDrag: {
+    pageId: string; pointerId: number; startX: number; startY: number; moved: boolean;
+    placeholder: HTMLElement | null; grabX: number; grabY: number;
+  } | null = null;
 
   constructor(
     gridEl: HTMLElement,
@@ -246,6 +251,14 @@ export class PageGrid {
       this.callbacks.onToggleSelect(pageId, { shift: e.shiftKey });
     });
 
+    cardEl.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || this.reorderDrag || (e.target as HTMLElement).closest('button')) return;
+      this.reorderDrag = {
+        pageId, pointerId: e.pointerId, startX: e.clientX, startY: e.clientY, moved: false,
+        placeholder: null, grabX: 0, grabY: 0,
+      };
+    });
+
     cardEl.addEventListener('click', (e) => {
       if (this.suppressNextClick) {
         this.suppressNextClick = false;
@@ -384,6 +397,16 @@ export class PageGrid {
     });
 
     window.addEventListener('pointermove', (e) => {
+      const reorder = this.reorderDrag;
+      if (reorder && reorder.pointerId === e.pointerId) {
+        if (!reorder.moved && Math.hypot(e.clientX - reorder.startX, e.clientY - reorder.startY) > 6) {
+          reorder.moved = true;
+          this.clearLongPress();
+          this.beginReorder(reorder, e.clientX, e.clientY);
+        }
+        if (reorder.moved) this.updateReorderInsertion(e.clientX, e.clientY, reorder);
+      }
+
       const drag = this.marqueeDrag;
       if (!drag) return;
 
@@ -400,7 +423,34 @@ export class PageGrid {
       this.updateMarqueeBox();
     });
 
-    window.addEventListener('pointerup', () => {
+    const finishPointer = (e: PointerEvent) => {
+      const reorder = this.reorderDrag;
+      if (reorder && reorder.pointerId === e.pointerId) {
+        this.reorderDrag = null;
+        this.clearLongPress();
+        const source = this.cardsById.get(reorder.pageId)?.cardEl;
+        if (reorder.moved && source) {
+          if (reorder.placeholder?.parentElement === this.gridEl) {
+            this.gridEl.insertBefore(source, reorder.placeholder);
+            reorder.placeholder.remove();
+          }
+          source.classList.remove('is-reordering');
+          source.style.removeProperty('position');
+          source.style.removeProperty('left');
+          source.style.removeProperty('top');
+          source.style.removeProperty('width');
+          source.style.removeProperty('height');
+          source.style.removeProperty('margin');
+          source.style.removeProperty('transform');
+          const ordered = [...this.gridEl.querySelectorAll<HTMLElement>('.page-card')]
+            .map((card) => card.dataset.pageId)
+            .filter((id): id is string => Boolean(id));
+          this.suppressNextClick = true;
+          window.setTimeout(() => { this.suppressNextClick = false; }, 50);
+          this.callbacks.onReorderPages(ordered);
+        }
+      }
+
       const drag = this.marqueeDrag;
       if (!drag) return;
       if (drag.rafScroll !== null) cancelAnimationFrame(drag.rafScroll);
@@ -412,7 +462,66 @@ export class PageGrid {
       }
       this.marqueeEl.hidden = true;
       this.marqueeDrag = null;
-    });
+    };
+    window.addEventListener('pointerup', finishPointer);
+    window.addEventListener('pointercancel', finishPointer);
+  }
+
+  private beginReorder(drag: NonNullable<PageGrid['reorderDrag']>, x: number, y: number): void {
+    const source = this.cardsById.get(drag.pageId)?.cardEl;
+    if (!source) return;
+    const rect = source.getBoundingClientRect();
+    const placeholder = document.createElement('div');
+    placeholder.className = 'page-drop-placeholder';
+    placeholder.setAttribute('aria-hidden', 'true');
+    placeholder.style.width = `${rect.width}px`;
+    placeholder.style.height = `${rect.height}px`;
+    this.gridEl.insertBefore(placeholder, source);
+    drag.placeholder = placeholder;
+    drag.grabX = x - rect.left;
+    drag.grabY = y - rect.top;
+    source.classList.add('is-reordering');
+    source.style.position = 'fixed';
+    source.style.left = `${rect.left}px`;
+    source.style.top = `${rect.top}px`;
+    source.style.width = `${rect.width}px`;
+    source.style.height = `${rect.height}px`;
+    source.style.margin = '0';
+    source.style.transform = 'scale(1.035)';
+    this.moveFloatingCard(drag, x, y);
+  }
+
+  private moveFloatingCard(drag: NonNullable<PageGrid['reorderDrag']>, x: number, y: number): void {
+    const source = this.cardsById.get(drag.pageId)?.cardEl;
+    if (!source) return;
+    source.style.left = `${x - drag.grabX}px`;
+    source.style.top = `${y - drag.grabY}px`;
+  }
+
+  private updateReorderInsertion(x: number, y: number, drag: NonNullable<PageGrid['reorderDrag']>): void {
+    const placeholder = drag.placeholder;
+    if (!placeholder) return;
+    this.moveFloatingCard(drag, x, y);
+    let target = document.elementFromPoint(x, y)?.closest<HTMLElement>('.page-card') ?? null;
+    if (!target) {
+      const gridRect = this.gridEl.getBoundingClientRect();
+      if (x < gridRect.left || x > gridRect.right || y < gridRect.top || y > gridRect.bottom) return;
+      let nearestDistance = Number.POSITIVE_INFINITY;
+      for (const card of this.gridEl.querySelectorAll<HTMLElement>('.page-card')) {
+        if (card.dataset.pageId === drag.pageId) continue;
+        const rect = card.getBoundingClientRect();
+        const distance = Math.hypot(x - (rect.left + rect.width / 2), y - (rect.top + rect.height / 2));
+        if (distance < nearestDistance) {
+          target = card;
+          nearestDistance = distance;
+        }
+      }
+    }
+    if (!target || target.dataset.pageId === drag.pageId || target.parentElement !== this.gridEl) return;
+    const rect = target.getBoundingClientRect();
+    const sameRow = y >= rect.top && y <= rect.bottom;
+    const after = sameRow ? x >= rect.left + rect.width / 2 : y >= rect.top + rect.height / 2;
+    this.gridEl.insertBefore(placeholder, after ? target.nextElementSibling : target);
   }
 
   private startMarqueeAutoScroll(): void {

@@ -1,8 +1,9 @@
 import { PDFDocument, PDFImage, PDFPage, StandardFonts, rgb } from 'pdf-lib';
 import { A4_HEIGHT_PT, A4_WIDTH_PT, IMAGE_MARGIN_PT } from '../config';
 import { ActivePageView, OptionsState, SourceFile } from '../types';
+import { getPdfDocument } from './pdfLoader';
 
-export type ExportKind = 'colour' | 'bw';
+export type ExportKind = 'colour' | 'bw' | 'combined';
 
 function yieldToMain(): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, 0));
@@ -42,6 +43,77 @@ async function embedImageWithFallback(
   }
 }
 
+async function addGrayscalePage(
+  outDoc: PDFDocument,
+  view: ActivePageView,
+  file: SourceFile
+): Promise<PDFPage> {
+  const canvas = document.createElement('canvas');
+  const scale = 2.5;
+  let width: number;
+  let height: number;
+  let renderPdfPage: Awaited<ReturnType<NonNullable<ReturnType<typeof getPdfDocument>>['getPage']>> | null = null;
+  let bitmap: ImageBitmap | null = null;
+
+  if (file.kind === 'pdf') {
+    const doc = getPdfDocument(file.id);
+    if (!doc) throw new Error(`Could not render ${file.name} for the combined PDF.`);
+    renderPdfPage = await doc.getPage(view.page.sourcePageIndex + 1);
+    const viewport = renderPdfPage.getViewport({ scale });
+    width = Math.max(1, Math.round(viewport.width));
+    height = Math.max(1, Math.round(viewport.height));
+  } else {
+    if (!file.imageBytes || !file.imageMime) throw new Error(`Missing image data for ${file.name}`);
+    bitmap = await createImageBitmap(new Blob([file.imageBytes], { type: file.imageMime }));
+    width = Math.max(1, Math.round(A4_WIDTH_PT * scale));
+    height = Math.max(1, Math.round(A4_HEIGHT_PT * scale));
+  }
+
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (!ctx) throw new Error('Canvas 2D context unavailable while building the combined PDF.');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+
+  try {
+    if (renderPdfPage) {
+      const viewport = renderPdfPage.getViewport({ scale });
+      await renderPdfPage.render({ canvas, viewport }).promise;
+    } else if (bitmap) {
+      const margin = IMAGE_MARGIN_PT * scale;
+      const availableWidth = width - margin * 2;
+      const availableHeight = height - margin * 2;
+      const fit = Math.min(availableWidth / bitmap.width, availableHeight / bitmap.height);
+      const drawWidth = bitmap.width * fit;
+      const drawHeight = bitmap.height * fit;
+      ctx.drawImage(bitmap, (width - drawWidth) / 2, (height - drawHeight) / 2, drawWidth, drawHeight);
+    }
+
+    const pixels = ctx.getImageData(0, 0, width, height);
+    for (let i = 0; i < pixels.data.length; i += 4) {
+      const gray = Math.round(pixels.data[i] * 0.2126 + pixels.data[i + 1] * 0.7152 + pixels.data[i + 2] * 0.0722);
+      pixels.data[i] = gray;
+      pixels.data[i + 1] = gray;
+      pixels.data[i + 2] = gray;
+      pixels.data[i + 3] = 255;
+    }
+    ctx.putImageData(pixels, 0, 0);
+    const jpeg = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Could not encode a grayscale page.')), 'image/jpeg', 0.92);
+    });
+    const embedded = await outDoc.embedJpg(new Uint8Array(await jpeg.arrayBuffer()));
+    const outPage = outDoc.addPage([view.page.widthPt, view.page.heightPt]);
+    outPage.drawImage(embedded, { x: 0, y: 0, width: view.page.widthPt, height: view.page.heightPt });
+    return outPage;
+  } finally {
+    renderPdfPage?.cleanup();
+    bitmap?.close();
+    canvas.width = 0;
+    canvas.height = 0;
+  }
+}
+
 export async function buildOutputPdf(params: {
   kind: ExportKind;
   activePages: ActivePageView[];
@@ -58,7 +130,9 @@ export async function buildOutputPdf(params: {
 
   const plan: PlanItem[] = [];
   for (const view of activePages) {
-    if (kind === 'colour') {
+    if (kind === 'combined') {
+      plan.push({ type: 'real', view });
+    } else if (kind === 'colour') {
       if (view.page.mode === 'colour') {
         plan.push({ type: 'real', view });
       }
@@ -103,7 +177,9 @@ export async function buildOutputPdf(params: {
 
       let outPage: PDFPage;
 
-      if (file.kind === 'image') {
+      if (kind === 'combined' && page.mode === 'bw') {
+        outPage = await addGrayscalePage(outDoc, item.view, file);
+      } else if (file.kind === 'image') {
         let embedded = embeddedImgCache.get(file.id);
         if (!embedded) {
           embedded = await embedImageWithFallback(outDoc, file);

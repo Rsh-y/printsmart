@@ -12,12 +12,15 @@ export type IconName =
   | 'chevron-down'
   | 'undo'
   | 'download'
+  | 'share'
   | 'printer'
   | 'file'
   | 'sliders'
   | 'info'
+  | 'warning'
   | 'lock'
-  | 'receipt';
+  | 'receipt'
+  | 'move';
 
 const ICON_PATHS: Record<IconName, string> = {
   upload:
@@ -37,15 +40,19 @@ const ICON_PATHS: Record<IconName, string> = {
   undo: '<path d="M4.25 7.5H12a4.25 4.25 0 1 1 0 8.5H8.5"/><path d="M7.25 4.5 4.25 7.5l3 3"/>',
   download:
     '<path d="M10 3.5v9"/><path d="m6.25 9.25 3.75 3.75 3.75-3.75"/><path d="M3.5 14.5v1.25A1.25 1.25 0 0 0 4.75 17h10.5a1.25 1.25 0 0 0 1.25-1.25V14.5"/>',
+  share:
+    '<circle cx="15" cy="4.5" r="2"/><circle cx="5" cy="10" r="2"/><circle cx="15" cy="15.5" r="2"/><path d="m6.8 9 6.4-3.5M6.8 11l6.4 3.5"/>',
   printer:
     '<path d="M5.75 6.5V3.5h8.5v3"/><path d="M5.75 14H4.25A1.5 1.5 0 0 1 2.75 12.5V8.75A1.75 1.75 0 0 1 4.5 7h11a1.75 1.75 0 0 1 1.75 1.75v3.75A1.5 1.5 0 0 1 15.75 14h-1.5"/><rect x="5.75" y="11.5" width="8.5" height="5" rx="0.75"/>',
   file: '<path d="M5.25 3.25h6l3.5 3.5v9.75a1 1 0 0 1-1 1h-8.5a1 1 0 0 1-1-1V4.25a1 1 0 0 1 1-1Z"/><path d="M11.25 3.25v3.5h3.5"/>',
   sliders:
     '<path d="M3.5 6h13"/><path d="M3.5 14h13"/><circle cx="7.25" cy="6" r="1.75" fill="var(--surface, #131315)"/><circle cx="12.75" cy="14" r="1.75" fill="var(--surface, #131315)"/>',
   info: '<circle cx="10" cy="10" r="6.75"/><path d="M10 9.5v4"/><circle cx="10" cy="6.75" r="0.6" fill="currentColor" stroke="none"/>',
+  warning: '<path d="M8.95 3.9a1.2 1.2 0 0 1 2.1 0l6.3 11.25a1.2 1.2 0 0 1-1.05 1.8H3.7a1.2 1.2 0 0 1-1.05-1.8L8.95 3.9Z"/><path d="M10 7.25v4.25"/><circle cx="10" cy="14.25" r="0.55" fill="currentColor" stroke="none"/>',
   lock: '<rect x="4.5" y="9" width="11" height="7.5" rx="1.75"/><path d="M6.75 9V6.75a3.25 3.25 0 0 1 6.5 0V9"/>',
   receipt:
     '<path d="M4.75 3.25h10.5v13.5l-1.75-1.25-1.75 1.25L10 15.5l-1.75 1.25-1.75-1.25-1.75 1.25V3.25Z"/><path d="M7.5 7.25h5"/><path d="M7.5 10.5h3.5"/>',
+  move: '<path d="M10 2.5v15"/><path d="m7 5.5 3-3 3 3"/><path d="m7 14.5 3 3 3-3"/><path d="M2.5 10h15"/><path d="m5.5 7-3 3 3 3"/><path d="m14.5 7 3 3-3 3"/>',
 };
 
 export function iconSvg(name: IconName, className = ''): string {

@@ -348,6 +348,22 @@ export class Store {
     return this.restorePages(removedIds);
   }
 
+  reorderActivePages(orderedIds: string[]): void {
+    const active = this.state.pages.filter((page) => !page.removed);
+    if (orderedIds.length !== active.length) return;
+    const byId = new Map(active.map((page) => [page.id, page]));
+    if (new Set(orderedIds).size !== active.length || orderedIds.some((id) => !byId.has(id))) return;
+    if (active.every((page, index) => page.id === orderedIds[index])) return;
+
+    const undoStack = this.pushUndo('Pages reordered');
+    let nextActiveIndex = 0;
+    const pages = this.state.pages.map((page) =>
+      page.removed ? page : byId.get(orderedIds[nextActiveIndex++])!
+    );
+    this.state = { ...this.state, pages, undoStack };
+    this.emit();
+  }
+
   undo(): string | null {
     if (this.state.undoStack.length === 0) return null;
     const stack = [...this.state.undoStack];

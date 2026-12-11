@@ -1,17 +1,17 @@
 # Print Smart
 
-Split multi-page PDFs and images into separate colour and black-and-white PDFs entirely on your device.
+Split multi-page PDFs, Office documents, and images into separate colour and black-and-white PDFs entirely on your device.
 
 ## What it does
 
 Printing shops typically charge higher rates for colour pages and lower rates for black-and-white pages. Print Smart lets you:
 
-1. Upload one or more PDFs or images (JPG, PNG, WebP) via drag-and-drop, file picker, or paste.
+1. Upload one or more PDFs, DOCX, PPTX, XLSX, or images (JPG, PNG, WebP) via drag-and-drop, file picker, or paste.
 2. Pages are automatically scanned on-device and tagged Colour or B&W (and you can override any page or batch manually).
 3. Download or print two separate PDFs (`print-colour.pdf` and `print-bw.pdf`), with optional original-order page numbers and blank placeholders for hand reassembly.
 4. Optionally reveal how much money the split saves.
 
-All rendering (`pdfjs-dist` with its Web Worker) and PDF assembly (`pdf-lib`) run 100% client-side in the browser. No files or user data leave the device.
+All file conversion, rendering (`pdfjs-dist` with its Web Worker), and PDF assembly (`pdf-lib`) run client-side in the browser. No files or user data leave the device. DOCX, PPTX, and XLSX pages are rasterized during conversion, so fonts, layout, spreadsheet print settings, and unsupported Office features may differ from the originals; check the converted pages before printing. These Office pages are image-based in the resulting PDFs, so their text is not selectable. XLSX imports preserve cell values and basic row/column structure, not full workbook styling or formulas beyond cached values.
 
 ## Local development
 
@@ -70,10 +70,11 @@ Cloudflare Pages is free for both public and private repositories.
 
 ## Manual test checklist
 
-- [ ] **Multi-file merge:** Drop or select two PDFs and an image together; confirm all pages appear in one continuous list in the order added and file chips match.
+- [ ] **Multi-file merge:** Drop or select two PDFs, an Office document, and an image together; confirm all pages appear in one continuous list in the order added and file chips match.
 - [ ] **300-page PDF:** Load a 300+ page PDF; verify progress bar updates, tab remains responsive, thumbnails render lazily as you scroll, and memory stays bounded.
 - [ ] **Image input:** Add JPG, PNG, and WebP images (including via Ctrl/Cmd+V paste); verify each becomes one portrait A4 page with 24pt margins, centred.
-- [ ] **Unsupported & protected files:** Try dropping a DOCX/TXT and a password-protected PDF; verify friendly inline message ("Export this as a PDF first.") and no crash.
+- [ ] **Office imports:** Try DOCX, PPTX, and XLSX documents; verify local conversion, page previews, colour detection, and PDF export. Compare converted pages with the originals.
+- [ ] **Unsupported & protected files:** Try dropping a TXT/XLS file and a password-protected PDF; verify a friendly inline message and no crash.
 - [ ] **Selection methods:** Test single click toggle, Shift+click range, Ctrl/Cmd+click toggle, desktop marquee drag with edge auto-scroll, touch long-press selection mode, and keyboard navigation (Arrows, Space, Shift+Arrows, Ctrl/Cmd+A, Esc, C, B, Delete/Backspace, Enter).
 - [ ] **Undo/redo stack:** Toggle Colour/B&W, remove individual pages, remove a file chip, then undo repeatedly with Ctrl/Cmd+Z and the toast Undo button; verify Removed tray restores individual pages or all pages.
 - [ ] **Page numbering order:** Enable Page numbers in Options; test Left/Centre/Right, `"3"` vs `"3 of 30"`, custom start number, and "Skip first page"; verify numbers reflect original order among non-removed pages.

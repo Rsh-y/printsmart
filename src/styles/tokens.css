@@ -19,6 +19,10 @@
   --success: #3DD68C;
   --danger: #FF6B6B;
   --danger-tint: rgba(255, 107, 107, 0.12);
+  --warning-text: #F1C77B;
+  --warning-icon: #E4AD50;
+  --warning-border: rgba(217, 154, 50, 0.32);
+  --warning-tint: rgba(217, 154, 50, 0.10);
 
   --scrim: rgba(0, 0, 0, 0.72);
   --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.28);
@@ -70,6 +74,10 @@
   --success: #167F4B;
   --danger: #C93B3B;
   --danger-tint: rgba(201, 59, 59, 0.09);
+  --warning-text: #73500E;
+  --warning-icon: #996100;
+  --warning-border: rgba(153, 97, 0, 0.24);
+  --warning-tint: rgba(217, 154, 50, 0.10);
 
   --scrim: rgba(14, 14, 16, 0.70);
   --shadow-float: 0 12px 32px rgba(20, 20, 20, 0.11), 0 2px 8px rgba(20, 20, 20, 0.06);

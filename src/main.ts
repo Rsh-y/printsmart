@@ -70,16 +70,18 @@ appRoot.innerHTML = `
     id="file-input"
     class="sr-only"
     multiple
-    accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+    accept=".pdf,.docx,.pptx,.xlsx,.jpg,.jpeg,.png,.webp,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,image/jpeg,image/png,image/webp"
   />
 
   <main class="app-shell">
     <div class="load-progress" id="load-progress" hidden>
       <div class="load-progress-inner" role="status" aria-live="polite">
         <span id="load-progress-label">Loading files...</span>
+        <small class="load-progress-note">Large files may take longer. Time remaining is an estimate; keep this tab open while it converts.</small>
         <div class="load-progress-track">
           <div class="load-progress-fill" id="load-progress-fill" style="width: 0%"></div>
         </div>
+        <button type="button" class="btn btn-secondary load-progress-cancel" id="load-progress-cancel">Cancel</button>
       </div>
     </div>
 
@@ -94,7 +96,7 @@ appRoot.innerHTML = `
           </svg>
           <span class="dropzone-icon">${iconSvg('upload')}</span>
           <span class="dropzone-title">Drop files here or browse</span>
-          <span class="dropzone-hint">PDF, JPG, PNG, WebP. Several files are merged in order.</span>
+          <span class="dropzone-hint">PDF, DOCX, PPTX, XLSX, JPG, PNG, WebP. Files are processed on this device.</span>
           <span class="dropzone-cta">
             ${iconSvg('plus')}
             <span>Choose files</span>
@@ -106,7 +108,7 @@ appRoot.innerHTML = `
         <div class="step-card">
           <span class="step-num">1</span>
           <h2 class="step-card-title">Add files</h2>
-          <p class="step-card-desc">Drop PDFs or images together, browse, or paste directly. Multiple files merge in order.</p>
+          <p class="step-card-desc">Drop documents or images together, browse, or paste directly. Multiple files merge in order.</p>
         </div>
         <div class="step-card">
           <span class="step-num">2</span>
@@ -204,14 +206,14 @@ appRoot.innerHTML = `
         <div class="files-row" id="files-row" aria-label="Source files"></div>
 
         <div class="grid-toolbar" id="grid-toolbar">
-          <span class="grid-hint" id="grid-hint">Click cards to select, or toggle Colour / B&amp;W on any page.</span>
+          <span class="grid-hint" id="grid-hint">Click cards to select, or drag a thumbnail to reorder pages.</span>
           <button type="button" class="btn btn-text set-all-bw" id="set-all-bw-btn">
             Set all to B&amp;W
           </button>
         </div>
 
         <p class="accuracy-notice" id="accuracy-notice" role="note">
-          ${iconSvg('info')}
+          ${iconSvg('warning')}
           <span>Automatic colour detection may not be 100% accurate and can miss small or subtle colour elements. Please review your pages before printing.</span>
         </p>
 
@@ -231,6 +233,10 @@ appRoot.innerHTML = `
 
         <div id="options-mount"></div>
         <div id="export-mount"></div>
+        <p class="format-notice" role="note">
+          ${iconSvg('warning')}
+          <span>DOCX, PPTX, and XLSX pages are converted to images in your browser. Fonts, spacing, charts, and spreadsheet print layouts may differ from the originals. Please compare converted pages with your files before printing.</span>
+        </p>
       </div>
     </section>
   </main>
@@ -288,6 +294,7 @@ const fileInput = document.getElementById('file-input') as HTMLInputElement;
 const loadProgressEl = document.getElementById('load-progress')!;
 const loadProgressLabelEl = document.getElementById('load-progress-label')!;
 const loadProgressFillEl = document.getElementById('load-progress-fill')!;
+const loadProgressCancelBtn = document.getElementById('load-progress-cancel') as HTMLButtonElement;
 
 const emptyStateEl = document.getElementById('empty-state')!;
 const emptyDropzoneBtn = document.getElementById('empty-dropzone') as HTMLButtonElement;
@@ -385,6 +392,7 @@ const pageGrid = new PageGrid(pageGridEl, marqueeBoxEl, thumbnails, {
     }
   },
   onOpenPreview: (id, triggerEl) => lightbox.open(id, triggerEl),
+  onReorderPages: (ids) => store.reorderActivePages(ids),
 });
 
 const lightbox = new Lightbox(
@@ -663,9 +671,13 @@ store.subscribe(render);
 render(store.getState());
 
 // File ingestion pipeline
+let activeLoadController: AbortController | null = null;
+
 async function ingestFiles(fileList: FileList | File[]): Promise<void> {
   const incoming = Array.from(fileList);
-  if (incoming.length === 0) return;
+  if (incoming.length === 0 || activeLoadController) return;
+  const controller = new AbortController();
+  activeLoadController = controller;
 
   store.setLoadProgress({
     active: true,
@@ -677,7 +689,7 @@ async function ingestFiles(fileList: FileList | File[]): Promise<void> {
   try {
     const result = await loadInputFiles(incoming, (completed, total, label) => {
       store.setLoadProgress({ active: true, label, completed, total });
-    });
+    }, controller.signal);
 
     if (result.files.length > 0 && result.pages.length > 0) {
       store.appendLoadedFiles(result.files, result.pages);
@@ -696,10 +708,16 @@ async function ingestFiles(fileList: FileList | File[]): Promise<void> {
         });
       }
     }
+  } catch (err) {
+    if (!(err instanceof DOMException && err.name === 'AbortError')) throw err;
+    toasts.show({ message: 'File processing cancelled.', kind: 'info', durationMs: 3000 });
   } finally {
+    if (activeLoadController === controller) activeLoadController = null;
     store.setLoadProgress({ active: false, label: '', completed: 0, total: 0 });
   }
 }
+
+loadProgressCancelBtn.addEventListener('click', () => activeLoadController?.abort());
 
 // Event wiring
 window.addEventListener(

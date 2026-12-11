@@ -57,7 +57,15 @@ function yieldToMain(): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, 0));
 }
 
-function detectFileKind(file: File): 'pdf' | 'jpeg' | 'png' | 'webp' | 'unsupported' {
+function formatRemaining(seconds: number): string {
+  if (!Number.isFinite(seconds) || seconds < 1) return 'less than a second';
+  if (seconds < 60) return `about ${Math.ceil(seconds)} sec`;
+  return `about ${Math.ceil(seconds / 60)} min`;
+}
+
+type InputFileKind = 'pdf' | 'jpeg' | 'png' | 'webp' | 'docx' | 'pptx' | 'xlsx' | 'unsupported';
+
+function detectFileKind(file: File): InputFileKind {
   const name = file.name.toLowerCase();
   const type = file.type.toLowerCase();
 
@@ -65,6 +73,9 @@ function detectFileKind(file: File): 'pdf' | 'jpeg' | 'png' | 'webp' | 'unsuppor
   if (type === 'image/jpeg' || name.endsWith('.jpg') || name.endsWith('.jpeg')) return 'jpeg';
   if (type === 'image/png' || name.endsWith('.png')) return 'png';
   if (type === 'image/webp' || name.endsWith('.webp')) return 'webp';
+  if (name.endsWith('.docx') || type === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'docx';
+  if (name.endsWith('.pptx') || type === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') return 'pptx';
+  if (name.endsWith('.xlsx') || type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') return 'xlsx';
   return 'unsupported';
 }
 
@@ -176,7 +187,8 @@ function classifyPdfError(fileName: string, err: unknown): LoadError {
 
 async function detectPdfPageMode(
   pageProxy: Awaited<ReturnType<PDFDocumentProxy['getPage']>>,
-  baseWidth: number
+  baseWidth: number,
+  signal?: AbortSignal
 ): Promise<PageMode> {
   if (typeof document === 'undefined') return 'colour';
   const targetWidth = 280;
@@ -194,7 +206,14 @@ async function detectPdfPageMode(
   try {
     ctx.fillStyle = '#ffffff';
     ctx.fillRect(0, 0, w, h);
-    await pageProxy.render({ canvas, viewport: vp }).promise;
+    const renderTask = pageProxy.render({ canvas, viewport: vp });
+    const cancelRender = () => renderTask.cancel();
+    signal?.addEventListener('abort', cancelRender, { once: true });
+    try {
+      await renderTask.promise;
+    } finally {
+      signal?.removeEventListener('abort', cancelRender);
+    }
     const imgData = ctx.getImageData(0, 0, w, h);
     return detectColourFromRgba(imgData.data);
   } catch (err) {
@@ -214,46 +233,75 @@ export interface LoadBatchResult {
 
 export async function loadInputFiles(
   rawFiles: File[],
-  onProgress?: (completed: number, total: number, label: string) => void
+  onProgress?: (completed: number, total: number, label: string) => void,
+  signal?: AbortSignal
 ): Promise<LoadBatchResult> {
   const resultFiles: SourceFile[] = [];
   const resultPages: PageItem[] = [];
   const errors: LoadError[] = [];
+  const cancelIfRequested = () => {
+    if (!signal?.aborted) return;
+    for (const file of resultFiles) {
+      if (file.kind === 'pdf') releasePdfDocument(file.id);
+    }
+    throw new DOMException('File processing was cancelled.', 'AbortError');
+  };
 
   for (let fileIdx = 0; fileIdx < rawFiles.length; fileIdx += 1) {
+    cancelIfRequested();
     const file = rawFiles[fileIdx];
     const kind = detectFileKind(file);
 
     if (kind === 'unsupported') {
       errors.push({
         fileName: file.name || 'Unsupported file',
-        message: `${file.name || 'This file'} is not a supported PDF or image.`,
-        suggestion: 'Export this as a PDF first.',
+        message: `${file.name || 'This file'} is not a supported file type.`,
+        suggestion: 'Use PDF, DOCX, PPTX, XLSX, JPG, PNG, or WebP.',
       });
       continue;
     }
 
-    if (kind !== 'pdf') {
+    if (kind === 'jpeg' || kind === 'png' || kind === 'webp') {
       onProgress?.(fileIdx, rawFiles.length, `Reading ${file.name}...`);
       try {
         const { sourceFile, page } = await loadImageFile(file, kind);
+        cancelIfRequested();
         resultFiles.push(sourceFile);
         resultPages.push(page);
-      } catch {
+      } catch (err) {
+        if (signal?.aborted) cancelIfRequested();
         errors.push({
           fileName: file.name,
           message: `Could not read ${file.name}.`,
-          suggestion: 'Try another JPG, PNG, WebP, or export it as a PDF.',
+          suggestion: 'Try another JPG, PNG, WebP, or export the image as a PDF.',
         });
       }
       continue;
     }
 
-    onProgress?.(0, 1, `Opening ${file.name}...`);
+    onProgress?.(0, 1, kind === 'pdf' ? `Opening ${file.name}...` : `Converting ${file.name} on this device...`);
     let pdfBytes: Uint8Array<ArrayBuffer>;
     try {
-      pdfBytes = new Uint8Array(await file.arrayBuffer());
-    } catch {
+      if (kind === 'pdf') {
+        pdfBytes = new Uint8Array(await file.arrayBuffer());
+      } else {
+        const { convertOfficeFileToPdf } = await import('./officeImport');
+        pdfBytes = await convertOfficeFileToPdf(file, kind, (fraction, detail) => {
+          onProgress?.(fileIdx + fraction, rawFiles.length, `${detail} ${file.name}`);
+        }, signal);
+      }
+      cancelIfRequested();
+    } catch (err) {
+      if (signal?.aborted) cancelIfRequested();
+      if (kind !== 'pdf') {
+        const reason = err instanceof Error ? err.message : 'The document could not be converted.';
+        errors.push({
+          fileName: file.name,
+          message: `Could not convert ${file.name}.`,
+          suggestion: `${reason} Try saving it again or exporting it as a PDF.`,
+        });
+        continue;
+      }
       errors.push({
         fileName: file.name,
         message: `${file.name} could not be read from disk.`,
@@ -262,29 +310,37 @@ export async function loadInputFiles(
       continue;
     }
 
-    let loadingTask: PDFDocumentLoadingTask;
+    let loadingTask: PDFDocumentLoadingTask | undefined;
     let pdfDoc: PDFDocumentProxy;
     try {
       // Slice a copy so pdf.js worker buffer transfer never detaches pdfBytes needed by pdf-lib.
       loadingTask = getDocument({ data: pdfBytes.slice() });
       pdfDoc = await loadingTask.promise;
+      cancelIfRequested();
     } catch (err) {
+      if (signal?.aborted) {
+        await loadingTask?.destroy().catch(() => undefined);
+        cancelIfRequested();
+      }
       errors.push(classifyPdfError(file.name, err));
       continue;
     }
 
     const fileId = nextId('file');
     activeLoadingFileIds.add(fileId);
-    loadedPdfDocs.set(fileId, { doc: pdfDoc, task: loadingTask });
+    loadedPdfDocs.set(fileId, { doc: pdfDoc, task: loadingTask! });
 
     const numPages = pdfDoc.numPages;
     const pagesForFile: PageItem[] = [];
+    const scanStartedAt = performance.now();
 
     try {
       for (let pageNum = 1; pageNum <= numPages; pageNum += 1) {
+        cancelIfRequested();
         const pageProxy = await pdfDoc.getPage(pageNum);
         const viewport = pageProxy.getViewport({ scale: 1 });
-        const detectedMode = await detectPdfPageMode(pageProxy, viewport.width);
+        const detectedMode = await detectPdfPageMode(pageProxy, viewport.width, signal);
+        cancelIfRequested();
         pageProxy.cleanup();
 
         pagesForFile.push({
@@ -298,10 +354,12 @@ export async function loadInputFiles(
         });
 
         if (pageNum % 5 === 0 || pageNum === numPages) {
+          const remaining = (performance.now() - scanStartedAt) / 1000 / pageNum * (numPages - pageNum);
+          const eta = pageNum < numPages ? ` · ${formatRemaining(remaining)} remaining` : '';
           onProgress?.(
             pageNum,
             numPages,
-            `Scanning ${file.name} (${pageNum} / ${numPages} pages)`
+            `Scanning ${file.name} · page ${pageNum} of ${numPages}${eta}`
           );
           await yieldToMain();
         }
@@ -317,6 +375,7 @@ export async function loadInputFiles(
       resultPages.push(...pagesForFile);
     } catch (err) {
       releasePdfDocument(fileId);
+      if (signal?.aborted) cancelIfRequested();
       errors.push(classifyPdfError(file.name, err));
     } finally {
       activeLoadingFileIds.delete(fileId);
